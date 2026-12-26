@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crossly</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fafbfe; color: #1c2448; font: 15px system-ui, sans-serif; }
+  input, select, button { font: inherit; color: inherit; background: #fff; border: 1px solid #ccd2e6; border-radius: 6px; padding: 7px 10px; }
+  button { cursor: pointer; }
+  .main-button { background: #3b4cb8; color: #fff; border: 0; }
+  [hidden] { display: none !important; }
+  #login { display: block; margin: 40vh auto; }
+  #app { display: flex; min-height: 100vh; }
+  aside { width: 210px; background: #2f3c8f; color: #fff; padding: 20px 12px; display: flex; flex-direction: column; gap: 6px; }
+  aside button { background: none; border: 0; color: #fff; text-align: left; }
+  aside button.active { background: #4a59b5; }
+  aside small { margin-top: auto; overflow-wrap: anywhere; }
+  main { flex: 1; padding: 24px; min-width: 0; }
+  h1 { margin: 0 0 8px; }
+  progress { width: 220px; accent-color: #3b4cb8; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0; }
+  .grow { flex: 1 1 200px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; min-width: 640px; }
+  th, td { text-align: left; padding: 10px; border-bottom: 1px solid #e4e7f2; }
+  .child td { background: #f1f3fa; }
+  .child .title { padding-left: 34px; }
+  .tag { font-size: 12px; border: 1px solid; border-radius: 6px; padding: 1px 6px; margin-right: 8px; }
+  .Bug, .High { color: #b3261e; }
+  .Medium { color: #8a5a00; }
+  .Task, .Low { color: #47608a; }
+  td button { padding: 3px 8px; margin-right: 4px; }
+  @media (max-width: 650px) { #app { flex-direction: column; } aside { width: auto; flex-direction: row; flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<button id="login" class="main-button">Sign in with Google</button>
+
+<div id="app" hidden>
+  <aside>
+    <h2>Crossly</h2>
+    <button data-view="All" class="active">All tasks</button>
+    <button data-view="Todo">To do</button>
+    <button data-view="In progress">In progress</button>
+    <button data-view="Done">Done</button>
+    <small id="hello"></small>
+    <button id="logout">Log out</button>
+  </aside>
+  <main>
+    <h1>My tasks</h1>
+    <label>Progress <progress id="progress" max="1" value="0"></progress></label>
+    <form id="form" class="bar">
+      <input id="title" class="grow" placeholder="New task" required>
+      <select id="kind" aria-label="Type"><option>Task</option><option>Bug</option></select>
+      <select id="priority" aria-label="Priority"><option>Low</option><option selected>Medium</option><option>High</option></select>
+      <input id="due" type="date" aria-label="Due date">
+      <button class="main-button">+ New</button>
+    </form>
+    <div class="bar">
+      <input id="search" type="search" placeholder="Search tasks">
+      <select id="filter" aria-label="Filter by priority"><option value="">All priorities</option><option>Low</option><option>Medium</option><option>High</option></select>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Key</th><th>Title</th><th>Status</th><th>Priority</th><th>Due</th><th>Actions</th></tr></thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+  </main>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const db = supabase.createClient("https://alskpgaqwgcnmzjtmjpf.supabase.co", "sb_publishable_sLg3S234RTJ9xltoOZ9ZRA_28eQSoTu");
+const $ = (id) => document.getElementById(id);
+let tasks = [], view = "All";
+const closed = new Set();
+
+function make(tag, text, className) {
+  const element = document.createElement(tag);
+  element.textContent = text || "";
+  if (className) element.className = className;
+  return element;
+}
+
+function button(text, action) {
+  const b = make("button", text);
+  b.onclick = action;
+  return b;
+}
+
+async function loadTasks() {
+  const { data, error } = await db.from("tasks").select().order("id");
+  if (error) return alert(error.message);
+  tasks = data;
+  render();
+}
+
+async function run(request) {
+  const { error } = await request;
+  if (error) alert(error.message);
+  await loadTasks();
+  return !error;
+}
+
+function matches(t) {
+  return (view === "All" || t.status === view) &&
+    (!$("filter").value || t.priority === $("filter").value) &&
+    t.title.toLowerCase().includes($("search").value.toLowerCase());
+}
+
+function row(task, children) {
+  const tr = make("tr", "", task.parent_id ? "child" : "");
+  const cell = (className, ...content) => {
+    const td = make("td", "", className);
+    td.append(...content);
+    tr.append(td);
+  };
+
+  const key = [];
+  if (children.length) {
+    key.push(button(closed.has(task.id) ? "▸" : "▾", () => {
+      closed.has(task.id) ? closed.delete(task.id) : closed.add(task.id);
+      render();
+    }));
+  }
+  key.push("CR-" + task.id);
+
+  const status = make("select");
+  status.setAttribute("aria-label", "Status");
+  ["Todo", "In progress", "Done"].forEach((s) => status.add(new Option(s, s)));
+  status.value = task.status;
+  status.onchange = () => run(db.from("tasks").update({ status: status.value }).eq("id", task.id));
+
+  const actions = [
+    button("Edit", () => {
+      const text = prompt("Edit task", task.title);
+      if (text && text.trim()) run(db.from("tasks").update({ title: text.trim() }).eq("id", task.id));
+    }),
+    button("Delete", () => {
+      if (confirm("Delete this task and its subtasks?")) run(db.from("tasks").delete().eq("id", task.id));
+    })
+  ];
+  if (!task.parent_id) {
+    actions.unshift(button("+ Sub", () => {
+      const text = prompt("New subtask");
+      if (text && text.trim()) run(db.from("tasks").insert({ title: text.trim(), parent_id: task.id }));
+    }));
+  }
+
+  cell("", ...key);
+  cell("title", make("span", task.kind, "tag " + task.kind), task.title);
+  cell("", status);
+  cell(task.priority, task.priority);
+  cell("", task.due || "");
+  cell("", ...actions);
+  return tr;
+}
+
+function render() {
+  const rows = [];
+  tasks.filter((t) => !t.parent_id).forEach((parent) => {
+    const children = tasks.filter((t) => t.parent_id === parent.id);
+    const found = children.filter(matches);
+    if (!matches(parent) && !found.length) return;
+    rows.push(row(parent, children));
+    if (!closed.has(parent.id)) rows.push(...found.map((child) => row(child, [])));
+  });
+  $("list").replaceChildren(...rows);
+  $("progress").value = tasks.filter((t) => t.status === "Done").length / (tasks.length || 1);
+}
+
+document.querySelectorAll("[data-view]").forEach((b) => {
+  b.onclick = () => {
+    view = b.dataset.view;
+    document.querySelectorAll("[data-view]").forEach((x) => x.classList.toggle("active", x === b));
+    render();
+  };
+});
+$("search").oninput = $("filter").onchange = render;
+
+$("form").onsubmit = async (event) => {
+  event.preventDefault();
+  const saved = await run(db.from("tasks").insert({
+    title: $("title").value, kind: $("kind").value,
+    priority: $("priority").value, due: $("due").value || null
+  }));
+  if (saved) $("form").reset();
+};
+
+$("login").onclick = () => db.auth.signInWithOAuth({
+  provider: "google",
+  options: { redirectTo: location.href.split("#")[0] }
+});
+$("logout").onclick = async () => {
+  await db.auth.signOut();
+  location.reload();
+};
+db.auth.getSession().then(({ data }) => {
+  if (!data.session) return;
+  $("login").hidden = true;
+  $("app").hidden = false;
+  $("hello").textContent = data.session.user.email;
+  loadTasks();
+});
+</script>
+</body>
+</html>
